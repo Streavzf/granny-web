@@ -20,6 +20,15 @@ canvas{position:fixed;inset:0;width:100%;height:100%;outline:none}
 <script>
 // The host (GitHub Pages) limits file size and cannot send compression headers,
 // so every big file is stored as gzip pieces that the page joins and unpacks itself.
+// A hidden or covered page gets no frames, and then the whole match would freeze for everybody if its host looks at another tab.
+(function () {
+  const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window); let q = new Map(), id = 1e9, seen = performance.now();
+  const w = new Worker(URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),33)"], { type: "text/javascript" })));
+  const run = () => { const c = q; q = new Map(); for (const [k, f] of c) { caf(f.real); f.cb(performance.now()); } };
+  window.requestAnimationFrame = cb => { const k = ++id, f = { cb }; f.real = raf(t => { seen = performance.now(); if (q.delete(k)) cb(t); }); q.set(k, f); return k; };
+  window.cancelAnimationFrame = k => { const f = q.get(k); if (f) { caf(f.real); q.delete(k); } };
+  w.onmessage = () => { if (q.size && performance.now() - seen > 250) run(); };
+})();
 (async function () {
   const text = document.getElementById("text"), fill = document.getElementById("fill"), load = document.getElementById("load");
   const fail = m => { text.textContent = m; };
@@ -28,10 +37,21 @@ canvas{position:fixed;inset:0;width:100%;height:100%;outline:none}
     const list = await (await fetch("Build/files.json", { cache: "no-cache" })).json();
     const total = Object.values(list.files).reduce((a, f) => a + f.size, 0); let got = 0;
     const show = () => { fill.style.width = (got / total * 85) + "%"; text.textContent = "Загрузка " + Math.round(got / 1048576) + " из " + Math.round(total / 1048576) + " МБ"; };
+    // a stalled piece is asked for again instead of leaving the bar standing still forever
+    const body = async (r, stop, set, mine) => {
+      const rd = r.body.getReader(), parts = [];
+      for (;;) {
+        const w = setTimeout(() => stop.abort(), 12000); let x; try { x = await rd.read(); } finally { clearTimeout(w); }
+        if (x.done) break; parts.push(x.value); got += x.value.byteLength; set(mine() + x.value.byteLength); show();
+      }
+      return await new Blob(parts).arrayBuffer();
+    };
     const piece = async url => {
+      let mine = 0;
       for (let n = 0; ; n++) {
-        try { const r = await fetch(url + "?v=" + list.version); if (!r.ok) throw new Error(url + ": " + r.status); const b = await r.arrayBuffer(); got += b.byteLength; show(); return b; }
-        catch (e) { if (n >= 4) throw e; await new Promise(s => setTimeout(s, 1000 * (n + 1))); }
+        const stop = new AbortController();
+        try { const first = setTimeout(() => stop.abort(), 15000); const r = await fetch(url + "?v=" + list.version, { signal: stop.signal }); clearTimeout(first); if (!r.ok) throw new Error(url + ": " + r.status); return await body(r, stop, m => { mine = m; }, () => mine); }
+        catch (e) { got -= mine; mine = 0; show(); if (n >= 6) throw e; await new Promise(s => setTimeout(s, 1000 * (n + 1))); }
       }
     };
     const file = async (name, type) => {
@@ -48,7 +68,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;outline:none}
     const game = await createUnityInstance(canvas, {
       dataUrl: data, codeUrl: code, frameworkUrl: framework, streamingAssetsUrl: "StreamingAssets",
       companyName: "DVloper", productName: "Granny", productVersion: "1.3.5",
-      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.25), showBanner: (m, t) => (t === "error" ? console.error : console.warn)(m)
+      devicePixelRatio: 1, showBanner: (m, t) => (t === "error" ? console.error : console.warn)(m)
     }, p => { fill.style.width = (85 + p * 15) + "%"; });
     [data, code, framework].forEach(URL.revokeObjectURL);
     load.remove(); canvas.focus(); window.game = game;
